@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الدخول — قوائم مالية</title>
+<meta name="description" content="دخول حسابك على قوائم مالية، أو إنشاء حساب جديد.">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/qw.css">
+<link rel="stylesheet" href="/assets/brand.css">
+</head>
+<body>
+<header id="qw-nav"></header>
+
+<main class="wrap narrow">
+    <div class="card">
+        <h1 id="auth-title" style="font-size:24px">دخول</h1>
+        <p class="muted small" id="auth-sub">ادخل عشان تحفظ موازينك وتطلب القوائم.</p>
+
+        <div id="auth-alert"></div>
+
+        <form id="form-login">
+            <label class="field"><span>الإيميل</span><input class="input" type="email" name="email" required autocomplete="email" dir="ltr"></label>
+            <label class="field"><span>كلمة السر</span><input class="input" type="password" name="password" required autocomplete="current-password" dir="ltr"></label>
+            <button class="btn btn-primary btn-block" type="submit">دخول</button>
+        </form>
+
+        <form id="form-signup" hidden>
+            <label class="field"><span>الاسم</span><input class="input" type="text" name="full_name" required autocomplete="name"></label>
+            <label class="field"><span>الإيميل</span><input class="input" type="email" name="email" required autocomplete="email" dir="ltr"></label>
+            <label class="field"><span>رقم الموبايل (اختياري)</span><input class="input" type="tel" name="phone" autocomplete="tel" dir="ltr" placeholder="01xxxxxxxxx"></label>
+            <label class="field"><span>كلمة السر</span><input class="input" type="password" name="password" required minlength="6" autocomplete="new-password" dir="ltr"><span class="hint">6 حروف أو أرقام على الأقل.</span></label>
+            <button class="btn btn-primary btn-block" type="submit">إنشاء الحساب</button>
+        </form>
+
+        <form id="form-reset" hidden>
+            <p class="small muted">اكتب إيميلك، وهنبعتلك لينك تعيّن منه كلمة سر جديدة.</p>
+            <label class="field"><span>الإيميل</span><input class="input" type="email" name="email" required autocomplete="email" dir="ltr"></label>
+            <button class="btn btn-primary btn-block" type="submit">ابعت اللينك</button>
+        </form>
+
+        <div class="btn-row mt5" id="auth-switch">
+            <button class="btn btn-sm" type="button" data-mode="signup">معنديش حساب</button>
+            <button class="btn btn-sm" type="button" data-mode="reset">نسيت كلمة السر</button>
+        </div>
+    </div>
+
+    <p class="small muted center mt4">بياناتك محفوظة على السيرفر، مش في المتصفح.</p>
+</main>
+
+<script src="/vendor/supabase.js"></script>
+<script src="/assets/config.js"></script>
+<script src="/assets/qw.js"></script>
+<script>
+(function () {
+    'use strict';
+    var params = new URLSearchParams(location.search);
+    var next = params.get('next') || '/tools/statements/';
+    var mode = params.get('mode') || 'login';
+
+    var title = document.getElementById('auth-title');
+    var sub = document.getElementById('auth-sub');
+    var alertBox = document.getElementById('auth-alert');
+    var forms = {
+        login: document.getElementById('form-login'),
+        signup: document.getElementById('form-signup'),
+        reset: document.getElementById('form-reset')
+    };
+    var switchRow = document.getElementById('auth-switch');
+
+    function show(m) {
+        mode = m;
+        Object.keys(forms).forEach(function (k) { forms[k].hidden = (k !== m); });
+        title.textContent = m === 'login' ? 'دخول' : (m === 'signup' ? 'حساب جديد' : 'استرجاع كلمة السر');
+        sub.textContent = m === 'login'
+            ? 'ادخل عشان تحفظ موازينك وتطلب القوائم.'
+            : (m === 'signup' ? 'الحساب بيخليك تحفظ موازينك وترجع لها في أي وقت.' : 'هنبعتلك لينك على الإيميل.');
+        switchRow.innerHTML = m === 'login'
+            ? '<button class="btn btn-sm" type="button" data-mode="signup">معنديش حساب</button><button class="btn btn-sm" type="button" data-mode="reset">نسيت كلمة السر</button>'
+            : '<button class="btn btn-sm" type="button" data-mode="login">رجوع للدخول</button>';
+        bindSwitches();
+        alertBox.innerHTML = '';
+    }
+
+    function bindSwitches() {
+        switchRow.querySelectorAll('[data-mode]').forEach(function (b) {
+            b.addEventListener('click', function () { show(b.getAttribute('data-mode')); });
+        });
+    }
+
+    function say(msg, kind) {
+        alertBox.innerHTML = '<div class="banner banner-' + (kind === 'ok' ? 'info' : 'danger') + '" style="margin-bottom:16px"><p class="small" style="margin:0">' + QW.esc(msg) + '</p></div>';
+    }
+
+    QW.boot({ active: 'login' }).then(async function (profile) {
+        if (!QW.configured) { say('الموقع مش متوصل بسوبابيز. حط رابط المشروع والمفتاح في assets/config.js.', 'err'); return; }
+        if (profile) { location.replace(next); return; }
+        show(mode);
+    });
+
+    forms.login.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var f = e.target;
+        var btn = f.querySelector('button[type=submit]');
+        btn.disabled = true; btn.textContent = 'بيدخل...';
+        var res = await QW.sb().auth.signInWithPassword({
+            email: f.email.value.trim(),
+            password: f.password.value
+        });
+        btn.disabled = false; btn.textContent = 'دخول';
+        if (res.error) { say(QW.errText(res.error), 'err'); return; }
+        location.replace(next);
+    });
+
+    forms.signup.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var f = e.target;
+        var btn = f.querySelector('button[type=submit]');
+        btn.disabled = true; btn.textContent = 'بينشئ...';
+        var res = await QW.sb().auth.signUp({
+            email: f.email.value.trim(),
+            password: f.password.value,
+            options: { data: { full_name: f.full_name.value.trim(), phone: f.phone.value.trim() } }
+        });
+        btn.disabled = false; btn.textContent = 'إنشاء الحساب';
+        if (res.error) { say(QW.errText(res.error), 'err'); return; }
+        if (res.data && res.data.session) { location.replace(next); return; }
+        forms.signup.hidden = true;
+        title.textContent = 'شوف إيميلك';
+        sub.textContent = '';
+        say('بعتنا رسالة تأكيد على ' + f.email.value.trim() + '. افتحها واضغط اللينك، وبعدها ادخل.', 'ok');
+    });
+
+    forms.reset.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var f = e.target;
+        var btn = f.querySelector('button[type=submit]');
+        btn.disabled = true;
+        var res = await QW.sb().auth.resetPasswordForEmail(f.email.value.trim(), {
+            redirectTo: location.origin + '/account/?reset=1'
+        });
+        btn.disabled = false;
+        if (res.error) { say(QW.errText(res.error), 'err'); return; }
+        say('لو الإيميل ده متسجل، اللينك في طريقه إليك.', 'ok');
+    });
+})();
+</script>
+</body>
+</html>

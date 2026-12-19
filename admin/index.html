@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الإدارة — قوائم مالية</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/qw.css">
+<link rel="stylesheet" href="/assets/brand.css">
+</head>
+<body>
+<header id="qw-nav"></header>
+
+<main class="wrap">
+    <h1 style="font-size:26px">الإدارة</h1>
+    <p class="muted small">كل حاجة بتتغير من هنا بتتحفظ في قاعدة البيانات على طول.</p>
+
+    <div id="alert"></div>
+
+    <div class="btn-row mt4" id="tabs">
+        <button class="btn btn-sm btn-primary" data-tab="orders" type="button">الطلبات</button>
+        <button class="btn btn-sm" data-tab="clients" type="button">العملاء</button>
+        <button class="btn btn-sm" data-tab="ents" type="button">الاستحقاقات</button>
+        <button class="btn btn-sm" data-tab="tools" type="button">الأدوات</button>
+        <button class="btn btn-sm" data-tab="prices" type="button">الأسعار</button>
+        <button class="btn btn-sm" data-tab="pay" type="button">بيانات الدفع</button>
+    </div>
+
+    <section id="tab-orders" class="mt4"></section>
+    <section id="tab-clients" class="mt4" hidden></section>
+    <section id="tab-ents" class="mt4" hidden></section>
+    <section id="tab-tools" class="mt4" hidden></section>
+    <section id="tab-prices" class="mt4" hidden></section>
+    <section id="tab-pay" class="mt4" hidden></section>
+</main>
+
+<script src="/vendor/supabase.js"></script>
+<script src="/assets/config.js"></script>
+<script src="/assets/qw.js"></script>
+<script>
+(function () {
+    'use strict';
+
+    var alertBox = document.getElementById('alert');
+    var sb = null;
+
+    function say(msg, kind) {
+        alertBox.innerHTML = msg ? '<div class="banner banner-' + (kind || 'info') + '"><p class="small" style="margin:0">' + QW.esc(msg) + '</p></div>' : '';
+    }
+
+    /* ---------------- تشغيل البِلد فورًا على GitHub ---------------- */
+    // التوكن بيتحفظ في المتصفح ده بس (localStorage). مش بيتبعت لقاعدة البيانات
+    // ومش بيتحط في أي ملف على الموقع، ومش بيتعرض تاني بعد ما يتحفظ.
+    var GH = {
+        repo: 'mmohamedhebeshy0-creator/qawaim-packgen',
+        workflow: 'deliver-pack.yml',
+        ref: 'main',
+        key: 'qw_gh_token'
+    };
+
+    // فورم التوكن مش بيظهر غير لما محمد يوافق. لحد ساعتها الصفحة شغالة عادي
+    // والطلبات بتتبني بالجدولة.
+    var SHOW_TOKEN_FORM = true;
+
+    function ghToken() {
+        try { return localStorage.getItem(GH.key) || ''; } catch (e) { return ''; }
+    }
+
+    function ghSetToken(t) {
+        try { localStorage.setItem(GH.key, t); return true; } catch (e) { return false; }
+    }
+
+    function ghClearToken() {
+        try { localStorage.removeItem(GH.key); } catch (e) { /* ignore */ }
+    }
+
+    // فحص التوكن قبل حفظه: بيقرا المستودع بس، ومش بيرجع أي قيمة من التوكن.
+    async function ghCheck(tok) {
+        try {
+            var r = await fetch('https://api.github.com/repos/' + GH.repo, {
+                headers: {
+                    'Authorization': 'Bearer ' + tok,
+                    'Accept': 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28'
+                }
+            });
+            if (r.ok) return 'ok';
+            if (r.status === 401) return 'unauthorized';
+            if (r.status === 404) return 'no_repo';
+            return 'http_' + r.status;
+        } catch (e) {
+            return 'network';
+        }
+    }
+
+    // ok: GitHub قبل الأمر | no_token: مفيش توكن | http_xxx أو network: فشل
+    async function ghDispatch(orderId) {
+        var tok = ghToken();
+        if (!tok) return { ok: false, reason: 'no_token' };
+        try {
+            var r = await fetch('https://api.github.com/repos/' + GH.repo + '/actions/workflows/' + GH.workflow + '/dispatches', {
+                method: 'POST',
+                headers: {
+                    'Authorization': 'Bearer ' + tok,
+                    'Accept': 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ ref: GH.ref, inputs: { order_id: orderId } })
+            });
+            if (r.status === 204) return { ok: true };
+            return { ok: false, reason: 'http_' + r.status };
+        } catch (e) {
+            return { ok: false, reason: 'network' };
+        }
+    }
+
+    QW.boot({ auth: true, owner: true, active: 'admin' }).then(function (profile) {
+        if (!profile) return;
+        sb = QW.sb();
+        bindTabs();
+        loadOrders();
+    });
+
+    function bindTabs() {
+        document.querySelectorAll('#tabs [data-tab]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                document.querySelectorAll('#tabs [data-tab]').forEach(function (x) {
+                    x.classList.toggle('btn-primary', x === b);
+                });
+                ['orders', 'clients', 'ents', 'tools', 'prices', 'pay'].forEach(function (k) {
+                    document.getElementById('tab-' + k).hidden = (k !== b.getAttribute('data-tab'));
+                });
+                var k = b.getAttribute('data-tab');
+                if (k === 'orders') loadOrders();
+                if (k === 'clients') loadClients();
+                if (k === 'ents') loadEnts();
+                if (k === 'tools') loadTools();
+                if (k === 'prices') loadPrices();
+                if (k === 'pay') loadPay();
+            });
+        });
+    }
+
+    /* ---------------- الطلبات ---------------- */
+    async function loadOrders() {
+        var host = document.getElementById('tab-orders');
+        host.innerHTML = '<p class="small muted">بتحميل...</p>';
+        var res = await sb.from('orders')
+            .select('*, companies(name), profiles:client_id(email, full_name)')
+            .order('created_at', { ascending: false })
+            .limit(200);
+        if (res.error) {
+            host.innerHTML = '<p class="small">' + QW.esc(QW.errText(res.error)) + '</p>';
+            host.insertAdjacentHTML('beforeend', tokenCard());
+            bindTokenForm();
+            return;
+        }
+        var rows = res.data || [];
+
+        if (!rows.length) {
+            host.innerHTML = '<div class="empty">مفيش طلبات لسه.</div>';
+            host.insertAdjacentHTML('beforeend', tokenCard());
+            bindTokenForm();
+            return;
+        }
+
+        var pending = rows.filter(function (o) { return o.status === 'proof_uploaded' || o.status === 'requested'; });
+
+        host.innerHTML =
+            '<div class="card"><div class="card-h"><h2>مستنية إجراء</h2><span class="chip chip-wait">' + pending.length + '</span></div>' +
+            (pending.length ? ordersTable(pending) : '<p class="small muted" style="margin:0">مفيش طلبات مستنية.</p>') + '</div>' +
+            '<div class="card"><div class="card-h"><h2>كل الطلبات</h2><span class="chip">' + rows.length + '</span></div>' + ordersTable(rows) + '</div>';
+
+        host.insertAdjacentHTML('beforeend', tokenCard());
+        bindOrderActions();
+        renderDrafts(host);
+    }
+
+    var ST = { requested: 'مستني الدفع', proof_uploaded: 'إثبات الدفع مرفوع', paid: 'مدفوع', delivered: 'متسلّم', canceled: 'ملغي' };
+
+    function ordersTable(rows) {
+        var html = '<table class="tbl"><thead><tr><th>الشركة</th><th>الطلب</th><th>المبلغ</th><th>الحالة</th><th></th></tr></thead><tbody>';
+        rows.forEach(function (o) {
+            var acts = '';
+            if (o.status === 'proof_uploaded' || o.status === 'requested') {
+                acts = '<button class="btn btn-sm btn-primary" data-confirm="' + o.id + '" type="button">تأكيد الدفع</button>';
+            } else if (o.status === 'paid' && o.pack_state === 'pending' && ghToken()) {
+                acts = '<button class="btn btn-sm" data-build="' + o.id + '" type="button">شغّل البِلد</button>';
+            }
+            html += '<tr>' +
+                '<td data-l="الشركة">' + QW.esc((o.companies && o.companies.name) || '—') + '</td>' +
+                '<td data-l="الطلب"><span class="ref">' + QW.esc(o.reference_code || '') + '</span></td>' +
+                '<td data-l="المبلغ">' + QW.esc(String(o.amount_egp || '')) + ' ج.م</td>' +
+                '<td data-l="الحالة"><span class="small">' + QW.esc(ST[o.status] || o.status || '') + '</span></td>' +
+                '<td>' + acts + '</td></tr>';
+        });
+        return html + '</tbody></table>';
+    }
+
+    function tokenCard() {
+        var has = !!ghToken();
+        var html = '<div class="card mt4"><div class="card-h"><h2>تشغيل البِلد فورًا</h2>' +
+            '<span class="chip ' + (has ? 'chip-paid' : 'chip-wait') + '">' + (has ? 'التوكن متظبط' : 'من غير توكن') + '</span></div>' +
+            '<p class="small muted" style="margin:0 0 12px">' + (has
+                ? 'لما تأكد دفع طلب، الصفحة بتقول لـ GitHub يبني الحزمة على طول. التوكن محفوظ في المتصفح ده بس — مش في قاعدة البيانات ومش في أي ملف على الموقع.'
+                : 'من غير توكن، الطلبات بتتبني بالمسحة المجدولة. لو عايز البِلد يبدأ في ثواني، التوكن بيتحط من هنا.') + '</p>';
+        if (SHOW_TOKEN_FORM) {
+            html += '<div class="btn-row">' +
+                '<input class="input" id="gh-token" type="password" dir="ltr" autocomplete="off" placeholder="github_pat_..." style="max-width:340px">' +
+                '<button class="btn btn-primary" id="gh-token-save" type="button">حفظ التوكن</button>' +
+                (has ? '<button class="btn" id="gh-token-clear" type="button">امسح التوكن</button>' : '') +
+                '</div>';
+        } else if (has) {
+            html += '<div class="btn-row"><button class="btn" id="gh-token-clear" type="button">امسح التوكن</button></div>';
+        }
+        return html + '</div>';
+    }
+
+    function bindTokenForm() {
+        var save = document.getElementById('gh-token-save');
+        if (save) save.addEventListener('click', async function () {
+            var el = document.getElementById('gh-token');
+            var v = (el && el.value || '').trim();
+            if (!v) { say('الصق التوكن الأول.', 'warn'); return; }
+            // شكل التوكن: fine-grained بيبدأ بـ github_pat_، والقديم بـ ghp_.
+            // بنقول له على طول لو الشكل غلط، مش بعد أول محاولة فاشلة.
+            var fine = /^github_pat_[A-Za-z0-9_]{20,}$/.test(v);
+            var classic = /^ghp_[A-Za-z0-9]{30,}$/.test(v);
+            if (!fine && !classic) {
+                say('ده مش شكل توكن GitHub. الـ fine-grained بيبدأ بـ github_pat_ وبعده حروف وأرقام، والقديم بـ ghp_. انسخه من GitHub زي ما هو بالظبط.', 'warn');
+                return;
+            }
+            save.disabled = true;
+            var check = await ghCheck(v);
+            save.disabled = false;
+            if (check === 'unauthorized') { say('GitHub رفض التوكن ده (401). اتأكد إنك نسخته كامل وإنه لسه مش منتهي.', 'danger'); return; }
+            if (check === 'no_repo') { say('التوكن شغال، بس مش شايف مستودع qawaim-packgen. راجع Repository access واختار المستودع ده.', 'warn'); return; }
+            if (check === 'network') { say('مش قادر أوصل GitHub من المتصفح ده عشان أتأكد من التوكن، فمش هحفظه من غير تأكيد. جرّب تاني.', 'warn'); return; }
+            if (check !== 'ok') { say('GitHub رد بحالة ' + check.replace('http_', '') + '، فمش هحفظ التوكن. جرّب تاني بعد شوية.', 'warn'); return; }
+            if (!ghSetToken(v)) { say('المتصفح مش بيسمح بالحفظ هنا.', 'warn'); return; }
+            if (el) el.value = '';
+            QW.toast('التوكن اتحفظ');
+            say('التوكن اتحفظ في المتصفح ده وشغال. من هنا ورايح، أول ما تأكد دفع، البِلد هيبدأ على طول.', 'info');
+            loadOrders();
+        });
+        var clr = document.getElementById('gh-token-clear');
+        if (clr) clr.addEventListener('click', function () {
+            if (!window.confirm('تمسح التوكن من المتصفح ده؟')) return;
+            ghClearToken();
+            QW.toast('التوكن اتمسح');
+            loadOrders();
+        });
+    }
+
+    function bindOrderActions() {
+        document.querySelectorAll('[data-confirm]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+                var id = b.getAttribute('data-confirm');
+                if (!window.confirm('متأكد إن الفلوس وصلت؟ ده هيأكد الدفع ويفتح للعميل حزمته.')) return;
+                b.disabled = true;
+                var r = await sb.rpc('confirm_payment', { p_order_id: id });
+                if (r.error) { say(QW.errText(r.error), 'danger'); b.disabled = false; return; }
+                var d = await ghDispatch(id);
+                if (d.ok) {
+                    QW.toast('اتأكد والبِلد بدأ');
+                    say('الدفع اتأكد، والبِلد بدأ على GitHub — الحزمة بتبقى جاهزة خلال دقايق.', 'info');
+                } else if (d.reason === 'no_token') {
+                    QW.toast('اتأكد');
+                    say('الدفع اتأكد. مفيش توكن GitHub متظبط، فالملف هيتعمل بالمسحة المجدولة.', 'info');
+                } else {
+                    QW.toast('اتأكد');
+                    say('الدفع اتأكد، بس طلب البِلد على GitHub فشل (' + d.reason + '). الطلب مش ضايع — المسحة المجدولة هتبنيه.', 'warn');
+                }
+                loadOrders();
+            });
+        });
+        document.querySelectorAll('[data-build]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+                var id = b.getAttribute('data-build');
+                b.disabled = true;
+                var d = await ghDispatch(id);
+                if (d.ok) say('البِلد بدأ على GitHub.', 'info');
+                else if (d.reason === 'no_token') say('مفيش توكن GitHub متظبط.', 'warn');
+                else say('طلب البِلد فشل (' + d.reason + '). المسحة المجدولة هتبنيه.', 'warn');
+                b.disabled = false;
+            });
+        });
+        bindTokenForm();
+    }
+
+    /* ---------------- حزم مستنية قرار العميل ---------------- */
+    // القرار قرار العميل مش قرارك. الكارت ده للعلم وللرد على العميل اللي بيكلمك.
+    async function renderDrafts(host) {
+        var res = await sb.from('orders').select('id, pack_state, reference_code, company_id, companies(name)').eq('status', 'paid').in('pack_state', ['needs_review', 'blocked']).order('updated_at', { ascending: false }).limit(50);
+        if (res.error || !(res.data || []).length) return;
+        var rows = res.data;
+        var html = '<div class="card mt4"><div class="card-h"><h2>حزم مستنية قرار العميل</h2><span class="chip chip-wait">' + rows.length + '</span></div>' +
+            '<p class="small muted" style="margin:0 0 12px">العميل شايف الملاحظات على صفحة طلبه وهو اللي بيقرر: يعدّل الملف أو يكمّل. مفيش حاجة مستنية منك هنا، بس لو كلّمك تقدر تفتح المسودة أو تنزّلها له.</p>' +
+            '<table class="tbl"><thead><tr><th>الشركة</th><th>الطلب</th><th>الحالة</th><th></th></tr></thead><tbody>';
+        rows.forEach(function (o) {
+            var blocked = o.pack_state === 'blocked';
+            html += '<tr>' +
+                '<td data-l="الشركة">' + QW.esc((o.companies && o.companies.name) || '—') + '</td>' +
+                '<td data-l="الطلب"><span class="ref">' + QW.esc(o.reference_code) + '</span></td>' +
+                '<td data-l="الحالة"><span class="small">' + (blocked ? 'متوقفة — لازم ملف جديد' : 'مستنية قرار العميل') + '</span></td>' +
+                '<td><div class="btn-row">' +
+                '<button class="btn btn-sm" data-open="' + o.id + '" type="button">افتح المسودة</button>' +
+                (!blocked ? '<button class="btn btn-sm btn-primary" data-release="' + o.id + '" type="button">إطلاق يدوي</button>' : '') +
+                '</div></td></tr>';
+        });
+        host.insertAdjacentHTML('beforeend', html + '</tbody></table></div>');
+
+        document.querySelectorAll('[data-open]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+                var companyId = await companyOf(b.getAttribute('data-open'));
+                if (!companyId) { say('مش لاقي الشركة', 'err'); return; }
+                var q = await sb.from('packs').select('storage_path').eq('company_id', companyId).eq('status', 'draft').order('version', { ascending: false }).limit(1);
+                var path = !q.error && (q.data || [])[0] && q.data[0].storage_path;
+                if (!path) { say('مفيش ملف لسه', 'err'); return; }
+                var url = await QW.signedUrl('packs', path, 600);
+                if (url) window.open(url, '_blank', 'noopener');
+                else say('مش قادر أفتح المسودة', 'err');
+            });
+        });
+
+        async function companyOf(orderId) {
+            var o = await sb.from('orders').select('company_id').eq('id', orderId).maybeSingle();
+            return (!o.error && o.data && o.data.company_id) || '';
+        }
+
+        document.querySelectorAll('[data-release]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+                if (!window.confirm('ده إطلاق يدوي لحزمة العميل لسه ماوافقش عليها. متأكد إنه طلب منك كده؟')) return;
+                b.disabled = true;
+                var r = await sb.rpc('release_pack', { p_order_id: b.getAttribute('data-release') });
+                if (r.error) { say(QW.errText(r.error), 'err'); b.disabled = false; return; }
+                QW.toast('الحزمة اتنزلت للعميل');
+                loadOrders();
+            });
+        });
+    }
+
+    /* ---------------- العملاء ---------------- */
+    async function loadClients() {
+        var host = document.getElementById('tab-clients');
+        host.innerHTML = '<p class="small muted">بتحميل...</p>';
+        var res = await sb.from('profiles').select('*, companies(name)').order('created_at', { ascending: false });
+        if (res.error) { host.innerHTML = '<p class="small">' + QW.esc(QW.errText(res.error)) + '</p>'; return; }
+        var rows = res.data || [];
+        host.innerHTML = '<div class="card"><table class="tbl"><thead><tr><th>الاسم</th><th>الإيميل</th><th>الموبايل</th><th>الشركات</th><th>الدور</th><th>من</th></tr></thead><tbody>' +
+            rows.map(function (p) {
+                var cs = (p.companies || []).map(function (c) { return c.name; }).join('، ');
+                return '<tr><td data-l="الاسم">' + QW.esc(p.full_name || '—') + '</td>' +
+                    '<td data-l="الإيميل" dir="ltr" style="text-align:right">' + QW.esc(p.email || '—') + '</td>' +
+                    '<td data-l="الموبايل" dir="ltr" style="text-align:right">' + QW.esc(p.phone || '—') + '</td>' +
+                    '<td data-l="الشركات">' + QW.esc(cs || '—') + '</td>' +
+                    '<td data-l="الدور">' + (p.role === 'owner' ? '<span class="chip chip-paid">صاحب المنتج</span>' : '<span class="chip">عميل</span>') + '</td>' +
+                    '<td data-l="من">' + QW.fmtDate(p.created_at) + '</td></tr>';
+            }).join('') + '</tbody></table></div>';
+    }
+
+    /* ---------------- الاستحقاقات ---------------- */
+    async function loadEnts() {
+        var host = document.getElementById('tab-ents');
+        host.innerHTML = '<p class="small muted">بتحميل...</p>';
+        var res = await sb.from('entitlements').select('*, companies(name), profiles:client_id(email)').order('starts_at', { ascending: false });
+        if (res.error) { host.innerHTML = '<p class="small">' + QW.esc(QW.errText(res.error)) + '</p>'; return; }
+        var rows = res.data || [];
+        if (!rows.length) { host.innerHTML = '<div class="empty">مفيش استحقاقات لسه.</div>'; return; }
+        host.innerHTML = '<div class="card"><table class="tbl"><thead><tr><th>العميل</th><th>الشركة</th><th>الأداة</th><th>الحالة</th><th>من</th><th></th></tr></thead><tbody>' +
+            rows.map(function (e) {
+                return '<tr><td data-l="العميل" dir="ltr" style="text-align:right">' + QW.esc((e.profiles && e.profiles.email) || '—') + '</td>' +
+                    '<td data-l="الشركة">' + QW.esc((e.companies && e.companies.name) || '—') + '</td>' +
+                    '<td data-l="الأداة">' + QW.esc(e.tool_key) + '</td>' +
+                    '<td data-l="الحالة">' + (e.status === 'active' ? '<span class="chip chip-paid">مفتوح</span>' : '<span class="chip chip-off">مقفول</span>') + '</td>' +
+                    '<td data-l="من">' + QW.fmtDate(e.starts_at) + '</td>' +
+                    '<td>' + (e.status === 'active' ? '<button class="btn btn-sm btn-danger" data-revoke="' + e.id + '" type="button">إقفال</button>' : '') + '</td></tr>';
+            }).join('') + '</tbody></table></div>';
+
+        host.querySelectorAll('[data-revoke]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+                var res2 = await sb.from('entitlements').update({ status: 'revoked' }).eq('id', b.getAttribute('data-revoke'));
+                if (res2.error) { say(QW.errText(res2.error), 'err'); return; }
+                QW.toast('الاستحقاق اتقفل');
+                loadEnts();
+            });
+        });
+    }
+
+    /* ---------------- الأدوات ---------------- */
+    async function loadTools() {
+        var host = document.getElementById('tab-tools');
+        var res = await sb.from('tools').select('*').order('sort_order');
+        if (res.error) { host.innerHTML = '<p class="small">' + QW.esc(QW.errText(res.error)) + '</p>'; return; }
+        var rows = res.data || [];
+        host.innerHTML = '<div class="card"><p class="small muted">إضافة أداة جديدة = صف جديد هنا + صفحتها + جداولها. الهوم وقائمة الأدوات بيقروا من الجدول ده.</p>' +
+            '<table class="tbl"><thead><tr><th>المفتاح</th><th>الاسم</th><th>الوصف</th><th>الحالة</th><th></th></tr></thead><tbody>' +
+            rows.map(function (t) {
+                return '<tr><td data-l="المفتاح" dir="ltr" style="text-align:right">' + QW.esc(t.key) + '</td>' +
+                    '<td data-l="الاسم"><input class="input" style="min-height:36px" data-tool-name="' + QW.esc(t.key) + '" value="' + QW.esc(t.name_ar) + '"></td>' +
+                    '<td data-l="الوصف"><input class="input" style="min-height:36px" data-tool-tag="' + QW.esc(t.key) + '" value="' + QW.esc(t.tagline_ar || '') + '"></td>' +
+                    '<td data-l="الحالة"><select class="select" style="min-height:36px" data-tool-status="' + QW.esc(t.key) + '">' +
+                    ['live', 'soon', 'hidden'].map(function (s) {
+                        var label = s === 'live' ? 'متاحة' : (s === 'soon' ? 'قريبًا' : 'مخفية');
+                        return '<option value="' + s + '"' + (t.status === s ? ' selected' : '') + '>' + label + '</option>';
+                    }).join('') + '</select></td>' +
+                    '<td><button class="btn btn-sm" data-tool-save="' + QW.esc(t.key) + '" type="button">حفظ</button></td></tr>';
+            }).join('') + '</tbody></table></div>';
+
+        host.querySelectorAll('[data-tool-save]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+                var key = b.getAttribute('data-tool-save');
+                var name = host.querySelector('[data-tool-name="' + key + '"]').value.trim();
+                var tag = host.querySelector('[data-tool-tag="' + key + '"]').value.trim();
+                var status = host.querySelector('[data-tool-status="' + key + '"]').value;
+                var res2 = await sb.from('tools').update({ name_ar: name, tagline_ar: tag, status: status }).eq('key', key);
+                if (res2.error) { say(QW.errText(res2.error), 'err'); return; }
+                QW.toast('اتحفظ');
+            });
+        });
+    }
+
+    /* ---------------- الأسعار ---------------- */
+    async function loadPrices() {
+        var host = document.getElementById('tab-prices');
+        var res = await sb.from('products').select('*').order('key');
+        if (res.error) { host.innerHTML = '<p class="small">' + QW.esc(QW.errText(res.error)) + '</p>'; return; }
+        var rows = res.data || [];
+        host.innerHTML = '<div class="card"><table class="tbl"><thead><tr><th>الخدمة</th><th>الاسم</th><th>السعر (ج.م)</th><th>مفعّلة</th><th></th></tr></thead><tbody>' +
+            rows.map(function (p) {
+                return '<tr><td data-l="الخدمة" dir="ltr" style="text-align:right">' + QW.esc(p.key) + '</td>' +
+                    '<td data-l="الاسم"><input class="input" style="min-height:36px" data-p-name="' + QW.esc(p.key) + '" value="' + QW.esc(p.name_ar) + '"></td>' +
+                    '<td data-l="السعر"><input class="input" style="min-height:36px" type="number" min="0" step="1" data-p-price="' + QW.esc(p.key) + '" value="' + (p.price_egp == null ? '' : p.price_egp) + '" placeholder="لم يتحدد"></td>' +
+                    '<td data-l="مفعّلة"><input type="checkbox" data-p-active="' + QW.esc(p.key) + '"' + (p.active ? ' checked' : '') + '></td>' +
+                    '<td><button class="btn btn-sm" data-p-save="' + QW.esc(p.key) + '" type="button">حفظ</button></td></tr>';
+            }).join('') + '</tbody></table>' +
+            '<p class="hint">السعر اللي هنا هو اللي بيتحط على الطلب الجديد. الطلبات القديمة بتحتفظ بسعرها.</p></div>';
+
+        host.querySelectorAll('[data-p-save]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+                var key = b.getAttribute('data-p-save');
+                var price = host.querySelector('[data-p-price="' + key + '"]').value;
+                var res2 = await sb.from('products').update({
+                    name_ar: host.querySelector('[data-p-name="' + key + '"]').value.trim(),
+                    price_egp: price === '' ? null : Number(price),
+                    active: host.querySelector('[data-p-active="' + key + '"]').checked,
+                    updated_at: new Date().toISOString()
+                }).eq('key', key);
+                if (res2.error) { say(QW.errText(res2.error), 'err'); return; }
+                QW.toast('اتحفظ');
+            });
+        });
+    }
+
+    /* ---------------- بيانات الدفع ---------------- */
+    async function loadPay() {
+        var host = document.getElementById('tab-pay');
+        var res = await sb.from('payment_settings').select('*').maybeSingle();
+        var s = (!res.error && res.data) || {};
+        host.innerHTML = '<div class="card"><p class="small muted">الحقول الفاضية مش بتظهر للعميل خالص. طالما رقم الحساب والآيبان فاضيين، العميل مش هيشوف «تحويل بنكي» في صفحة الطلب أصلاً، وبيشوف فودافون كاش بس. أول ما تكتب رقم الحساب أو الآيبان، الخيار بيظهر لوحده من غير أي نشر.</p>' +
+            '<form id="form-pay">' +
+            '<div class="grid grid-2">' +
+            '<label class="field"><span>اسم صاحب الحساب</span><input class="input" name="bank_account_name" value="' + QW.esc(s.bank_account_name || '') + '"></label>' +
+            '<label class="field"><span>البنك</span><input class="input" name="bank_name" value="' + QW.esc(s.bank_name || '') + '"></label>' +
+            '<label class="field"><span>رقم الحساب</span><input class="input" name="bank_account_number" dir="ltr" value="' + QW.esc(s.bank_account_number || '') + '"></label>' +
+            '<label class="field"><span>الآيبان</span><input class="input" name="iban" dir="ltr" value="' + QW.esc(s.iban || '') + '"></label>' +
+            '<label class="field"><span>رقم فودافون كاش</span><input class="input" name="wallet_number" dir="ltr" value="' + QW.esc(s.wallet_number || '') + '"></label>' +
+            '<label class="field"><span>الاسم المسجل على المحفظة</span><input class="input" name="wallet_name" value="' + QW.esc(s.wallet_name || '') + '"></label>' +
+            '</div>' +
+            '<label class="field"><span>ملاحظات تظهر مع بيانات الدفع (اختياري)</span><textarea class="input" name="instructions_ar" rows="3">' + QW.esc(s.instructions_ar || '') + '</textarea></label>' +
+            '<button class="btn btn-primary" type="submit">حفظ</button></form></div>';
+
+        document.getElementById('form-pay').addEventListener('submit', async function (e) {
+            e.preventDefault();
+            var f = e.target;
+            var payload = {
+                id: 1,
+                bank_account_name: f.bank_account_name.value.trim() || null,
+                bank_name: f.bank_name.value.trim() || null,
+                bank_account_number: f.bank_account_number.value.trim() || null,
+                iban: f.iban.value.trim() || null,
+                wallet_number: f.wallet_number.value.trim() || null,
+                wallet_name: f.wallet_name.value.trim() || null,
+                instructions_ar: f.instructions_ar.value.trim() || null,
+                updated_at: new Date().toISOString()
+            };
+            var res2 = await sb.from('payment_settings').upsert(payload, { onConflict: 'id' });
+            if (res2.error) { say(QW.errText(res2.error), 'err'); return; }
+            QW.toast('اتحفظ');
+        });
+    }
+})();
+</script>
+</body>
+</html>

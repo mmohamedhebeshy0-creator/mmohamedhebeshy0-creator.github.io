@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الأدوات — قوائم مالية</title>
+<meta name="description" content="أدوات قوائم مالية المحاسبية، وأولها أداة إعداد القوائم المالية من ميزان المراجعة.">
+<link rel="canonical" href="/tools/">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/qw.css">
+<link rel="stylesheet" href="/assets/brand.css">
+</head>
+<body>
+<header id="qw-nav"></header>
+
+<main class="wrap">
+    <div class="page-head">
+        <div class="crumb"><a href="/">الرئيسية</a> / <span>الأدوات</span></div>
+        <h1>الأدوات</h1>
+        <p>كل أداة بتفتح بحساب واحد، وبتشتغل على بياناتك المحفوظة على السيرفر. مفيش تثبيت ولا ملفات بتتوه على جهازك.</p>
+    </div>
+
+    <div class="mt6" id="tools-grid">
+        <div class="tool-row">
+            <div>
+                <h3>القوائم المالية</h3>
+                <p>من ميزان المراجعة لأربع قوائم متسقة وحزمة PDF.</p>
+            </div>
+            <a class="btn btn-primary" href="/tools/statements/">افتح الأداة</a>
+        </div>
+    </div>
+
+    <div class="note-strip mt6">
+        <b>المنصة بتكبر أداة ورا التانية.</b> كل أداة ليها صفحتها وملفاتها، وأي أداة جديدة بتظهر في القايمة دي أول ما تفتح، على نفس الحساب.
+    </div>
+</main>
+
+<footer class="wrap foot">
+    <div class="foot-in">
+        <div class="foot-brand"><span class="brand-mark" aria-hidden="true"></span> قوائم مالية</div>
+        <div class="foot-links"><a href="/">الرئيسية</a><a href="/blog/">المدونة</a><a href="/login/">الدخول</a></div>
+    </div>
+</footer>
+
+<script src="/vendor/supabase.js"></script>
+<script src="/assets/config.js"></script>
+<script src="/assets/qw.js"></script>
+<script>
+(function () {
+    'use strict';
+    QW.boot({ active: 'tools' }).then(async function () {
+        var tools = await QW.loadTools();
+        if (!tools.length) return;
+        var live = tools.filter(function (t) { return t.status !== 'hidden'; });
+        if (!live.length) return;
+        var host = document.getElementById('tools-grid');
+        host.innerHTML = live.map(function (t) {
+            var isLive = t.status === 'live';
+            var href = t.key === 'statements' ? '/tools/statements/' : '/tools/';
+            var cta = isLive
+                ? '<a class="btn btn-primary" href="' + href + '">افتح الأداة</a>'
+                : '<span class="chip">قريبًا</span>';
+            return '<div class="tool-row"><div>' +
+                '<h3>' + QW.esc(t.name_ar) +
+                '<span class="chip ' + (isLive ? 'chip-paid' : '') + '">' + (isLive ? 'متاحة' : 'قريبًا') + '</span></h3>' +
+                '<p>' + QW.esc(t.tagline_ar || '') + '</p></div>' + cta + '</div>';
+        }).join('');
+    });
+})();
+</script>
+</body>
+</html>

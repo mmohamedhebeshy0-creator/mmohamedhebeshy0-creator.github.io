@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>القوائم المالية — قوائم مالية</title>
+<meta name="description" content="ارفع ميزان المراجعة، راجع الربط، واطلب القوائم المالية لشركتك.">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/qw.css">
+<link rel="stylesheet" href="/assets/brand.css">
+</head>
+<body>
+<header id="qw-nav"></header>
+
+<main class="wrap">
+    <div class="page-head">
+        <div class="crumb"><a href="/">الرئيسية</a> / <a href="/tools/">الأدوات</a> / <span>القوائم المالية</span></div>
+        <div class="card-h" style="margin-bottom:0">
+            <div>
+                <h1>القوائم المالية</h1>
+                <p>ارفع ميزان المراجعة لشركة، راجع الربط، واطلب الحزمة. أربع قوائم متسقة وحزمة PDF جاهزة للعميل.</p>
+            </div>
+            <a class="btn" href="/tools/statements/app.html" target="_blank" rel="noopener">افتح الأداة</a>
+        </div>
+    </div>
+
+    <div id="alert"></div>
+
+    <!-- اختيار الشركة -->
+    <div class="card mt4">
+        <div class="card-h"><h2>الشركة</h2><button class="btn btn-sm" id="btn-add-company" type="button">شركة جديدة</button></div>
+        <div id="company-area">
+            <p class="muted small">بتحميل...</p>
+        </div>
+        <form id="form-company" hidden class="mt3">
+            <label class="field"><span>اسم الشركة</span><input class="input" name="name" required placeholder="مثال: شركة النور للتجارة"></label>
+            <div class="btn-row">
+                <button class="btn btn-primary btn-sm" type="submit">حفظ</button>
+                <button class="btn btn-sm" type="button" id="btn-cancel-company">إلغاء</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- رفع الميزان -->
+    <div class="card" id="card-upload" hidden>
+        <div class="card-h"><h2>ميزان المراجعة</h2><span class="chip" id="tb-count">0 ملف</span></div>
+        <form id="form-upload">
+            <div class="grid grid-2">
+                <label class="field"><span>من تاريخ</span><input class="input" type="date" name="period_start" dir="ltr"></label>
+                <label class="field"><span>إلى تاريخ</span><input class="input" type="date" name="period_end" dir="ltr"></label>
+            </div>
+            <label class="field"><span>الملف (إكسل أو CSV)</span><span class="filepick"><input class="filepick-input" type="file" name="file" accept=".xlsx,.xls,.csv" required><span class="btn btn-sm">اختار ملف</span><span class="fp-name">مفيش ملف مختار</span></span><span class="hint">الملف بيتحفظ على السيرفر على حسابك، ومحدش بيشوفه غيرك.</span></label>
+            <button class="btn btn-primary" type="submit">ارفع الميزان</button>
+        </form>
+        <div id="tb-list" class="mt4"></div>
+    </div>
+
+    <!-- الطلب -->
+    <div class="card" id="card-order" hidden>
+        <div class="card-h"><h2>طلب القوائم</h2><span id="order-chip"></span></div>
+        <div id="order-area"></div>
+    </div>
+
+    <!-- الملفات -->
+    <div class="card" id="card-files" hidden>
+        <div class="card-h"><h2>ملفاتك</h2></div>
+        <div id="files-area"></div>
+    </div>
+</main>
+
+<footer class="wrap foot">
+    <div class="foot-in">
+        <div class="foot-brand"><span class="brand-mark" aria-hidden="true"></span> قوائم مالية</div>
+        <div class="foot-links"><a href="/orders/">طلباتي</a><a href="/tools/">الأدوات</a><a href="/blog/">المدونة</a></div>
+    </div>
+</footer>
+
+<script src="/vendor/supabase.js"></script>
+<script src="/assets/config.js"></script>
+<script src="/assets/qw.js"></script>
+<script>
+(function () {
+    'use strict';
+
+    var state = { profile: null, companies: [], companyId: null, price: null, settings: null };
+
+    var el = {
+        alert: document.getElementById('alert'),
+        companyArea: document.getElementById('company-area'),
+        formCompany: document.getElementById('form-company'),
+        btnAdd: document.getElementById('btn-add-company'),
+        btnCancel: document.getElementById('btn-cancel-company'),
+        cardUpload: document.getElementById('card-upload'),
+        formUpload: document.getElementById('form-upload'),
+        tbList: document.getElementById('tb-list'),
+        tbCount: document.getElementById('tb-count'),
+        cardOrder: document.getElementById('card-order'),
+        orderArea: document.getElementById('order-area'),
+        orderChip: document.getElementById('order-chip'),
+        cardFiles: document.getElementById('card-files'),
+        filesArea: document.getElementById('files-area')
+    };
+
+    function say(html, kind) {
+        el.alert.innerHTML = html ? '<div class="banner banner-' + (kind || 'info') + '"><p class="small" style="margin:0">' + html + '</p></div>' : '';
+    }
+
+    QW.boot({ auth: true, active: 'tools' }).then(async function (profile) {
+        state.profile = profile;
+        if (!profile) {
+            say('حسابك اتفتح بس صف الملف الشخصي لسه بيتجهز. حدّث الصفحة بعد لحظة.', 'warn');
+            return;
+        }
+        await loadPrice();
+        loadCompanies();
+    });
+
+    async function loadPrice() {
+        var res = await QW.sb().from('products').select('*').eq('key', 'statements_pack').maybeSingle();
+        if (!res.error && res.data) state.price = res.data.price_egp;
+        var ps = await QW.sb().from('payment_settings').select('*').maybeSingle();
+        if (!ps.error && ps.data) state.settings = ps.data;
+    }
+
+    async function loadCompanies() {
+        var res = await QW.sb().from('companies').select('*').order('created_at');
+        if (res.error) { say(QW.esc(QW.errText(res.error)), 'danger'); return; }
+        state.companies = res.data || [];
+        renderCompanies();
+    }
+
+    function renderCompanies() {
+        if (!state.companies.length) {
+            el.companyArea.innerHTML = '<div class="empty">مفيش شركات على حسابك لسه.<br><span class="small">ابدأ بشركة واحدة، وتقدر تضيف غيرها بعدين.</span></div>';
+            el.cardUpload.hidden = true; el.cardOrder.hidden = true; el.cardFiles.hidden = true;
+            return;
+        }
+        if (!state.companyId || !state.companies.some(function (c) { return c.id === state.companyId; })) {
+            state.companyId = state.companies[0].id;
+        }
+        el.companyArea.innerHTML = '<label class="field" style="margin:0"><span>اختار الشركة</span>' +
+            '<select class="select" id="company-select">' +
+            state.companies.map(function (c) {
+                return '<option value="' + c.id + '"' + (c.id === state.companyId ? ' selected' : '') + '>' + QW.esc(c.name) + '</option>';
+            }).join('') + '</select></label>';
+        document.getElementById('company-select').addEventListener('change', function (e) {
+            state.companyId = e.target.value;
+            loadCompanyData();
+        });
+        loadCompanyData();
+    }
+
+    async function loadCompanyData() {
+        el.cardUpload.hidden = false;
+        el.cardOrder.hidden = false;
+        el.cardFiles.hidden = false;
+        await Promise.all([loadTrialBalances(), loadOrder(), loadFiles()]);
+    }
+
+    async function loadTrialBalances() {
+        var res = await QW.sb().from('trial_balances').select('*').eq('company_id', state.companyId).order('uploaded_at', { ascending: false });
+        if (res.error) { el.tbList.innerHTML = '<p class="small muted">' + QW.esc(QW.errText(res.error)) + '</p>'; return; }
+        var rows = res.data || [];
+        el.tbCount.textContent = rows.length + ' ملف';
+        el.tbList.innerHTML = rows.length
+            ? '<table class="tbl"><thead><tr><th>الملف</th><th>الفترة</th><th>تاريخ الرفع</th></tr></thead><tbody>' +
+              rows.map(function (r) {
+                  var period = (r.period_start || r.period_end)
+                      ? QW.fmtDate(r.period_start) + ' — ' + QW.fmtDate(r.period_end)
+                      : '—';
+                  return '<tr><td data-l="الملف">' + QW.esc(r.file_name || 'ملف') + '</td>' +
+                      '<td data-l="الفترة">' + period + '</td>' +
+                      '<td data-l="تاريخ الرفع">' + QW.fmtDate(r.uploaded_at) + '</td></tr>';
+              }).join('') + '</tbody></table>'
+            : '<p class="small muted" style="margin:0">لسه مفيش ملفات مرفوعة للشركة دي.</p>';
+    }
+
+    async function loadOrder() {
+        var res = await QW.sb().from('orders').select('*').eq('company_id', state.companyId).order('created_at', { ascending: false }).limit(1);
+        var order = (!res.error && res.data && res.data[0]) || null;
+        var open = order && order.status !== 'cancelled';
+
+        el.orderChip.innerHTML = order ? QW.chip(order.status) : '';
+
+        if (open) {
+            el.orderArea.innerHTML =
+                '<dl class="kv">' +
+                '<dt>رقم الطلب</dt><dd class="ref">' + QW.esc(order.reference_code) + '</dd>' +
+                '<dt>المبلغ</dt><dd>' + QW.fmtMoney(order.amount_egp) + '</dd>' +
+                '<dt>الحالة</dt><dd>' + QW.chip(order.status) + '</dd>' +
+                '</dl>' +
+                '<div class="btn-row mt4"><a class="btn btn-primary" href="/orders/">افتح الطلب وكمّل الدفع</a></div>';
+            return;
+        }
+
+        var priceLine = state.price == null
+            ? '<span class="muted">السعر بيتحدد من الإدارة قبل الدفع.</span>'
+            : '<b>' + QW.fmtMoney(state.price) + '</b>';
+
+        var methods = QW.paymentMethods(state.settings);
+        if (!methods.length) {
+            el.orderArea.innerHTML = '<p class="small muted" style="margin:0">الدفع لسه مش مظبوط من الإدارة. كلّمنا ونرتبها معاك على طول.</p>';
+            return;
+        }
+
+        var tbRows = await QW.sb().from('trial_balances').select('id').eq('company_id', state.companyId).limit(1);
+        var hasTb = !tbRows.error && (tbRows.data || []).length > 0;
+
+        el.orderArea.innerHTML =
+            '<p class="small muted">السعر: ' + priceLine + '</p>' +
+            '<p class="small">الطلب بيربط المبلغ برقم مرجعي، وتدفع بـ' + QW.esc(methods.map(function (m) { return m.label; }).join(' أو ')) + '، وبعدها ترفع صورة التحويل.</p>' +
+            '<form id="form-order"><label class="field"><span>طريقة الدفع</span>' +
+            '<select class="select" name="method">' +
+            methods.map(function (m) { return '<option value="' + m.key + '">' + QW.esc(m.label) + '</option>'; }).join('') +
+            '</select></label>' +
+            (hasTb
+                ? '<button class="btn btn-primary" type="submit">اطلب القوائم</button>'
+                : '<button class="btn btn-primary" type="submit" disabled>اطلب القوائم</button>' +
+                  '<p class="small muted" style="margin:8px 0 0">ارفع ميزان المراجعة الأول — إحنا بنبني القوائم من الملف ده.</p>') +
+            '</form>';
+
+        document.getElementById('form-order').addEventListener('submit', async function (e) {
+            e.preventDefault();
+            var btn = e.target.querySelector('button[type=submit]');
+            btn.disabled = true; btn.textContent = 'بيتفتح...';
+            var res2 = await QW.sb().rpc('request_order', {
+                p_company_id: state.companyId,
+                p_method: e.target.method.value
+            });
+            btn.disabled = false; btn.textContent = 'اطلب القوائم';
+            if (res2.error) { say(QW.esc(QW.errText(res2.error)), 'danger'); return; }
+            location.href = '/orders/';
+        });
+    }
+
+    async function loadFiles() {
+        var ent = await QW.sb().from('entitlements').select('*').eq('company_id', state.companyId).eq('status', 'active');
+        var has = !ent.error && ent.data && ent.data.length;
+        var packs = await QW.sb().from('packs').select('*').eq('company_id', state.companyId).eq('status', 'final').order('generated_at', { ascending: false });
+
+        if (packs.error) { el.filesArea.innerHTML = '<p class="small muted">' + QW.esc(QW.errText(packs.error)) + '</p>'; return; }
+        var rows = packs.data || [];
+
+        if (!has) {
+            el.filesArea.innerHTML = '<p class="small muted" style="margin:0">الملفات بتفتح بعد تأكيد الدفع.</p>';
+            return;
+        }
+        if (!rows.length) {
+            el.filesArea.innerHTML = '<p class="small muted" style="margin:0">الدفع متأكد. الملف بيتجهز، وهتلاقيه هنا أول ما يترفع.</p>';
+            return;
+        }
+
+        var html = '<table class="tbl"><thead><tr><th>الملف</th><th>التاريخ</th><th></th></tr></thead><tbody>';
+        for (var i = 0; i < rows.length; i++) {
+            var p = rows[i];
+            var url = p.storage_path ? await QW.signedUrl('packs', p.storage_path, 600) : null;
+            html += '<tr><td data-l="الملف">حزمة القوائم — نسخة ' + p.version + '</td>' +
+                '<td data-l="التاريخ">' + QW.fmtDate(p.generated_at) + '</td>' +
+                '<td>' + (url ? '<a class="btn btn-sm" href="' + url + '" target="_blank" rel="noopener">تحميل</a>' : '<span class="muted small">بيتجهز</span>') + '</td></tr>';
+        }
+        el.filesArea.innerHTML = html + '</tbody></table>';
+    }
+
+    el.btnAdd.addEventListener('click', function () {
+        el.formCompany.hidden = false;
+        el.btnAdd.hidden = true;
+        el.formCompany.name.focus();
+    });
+    el.btnCancel.addEventListener('click', function () {
+        el.formCompany.hidden = true;
+        el.btnAdd.hidden = false;
+    });
+
+    el.formCompany.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var name = e.target.name.value.trim();
+        if (!name) return;
+        var res = await QW.sb().from('companies').insert({ client_id: state.profile.id, name: name }).select().maybeSingle();
+        if (res.error) { say(QW.esc(QW.errText(res.error)), 'danger'); return; }
+        e.target.reset();
+        el.formCompany.hidden = true;
+        el.btnAdd.hidden = false;
+        state.companyId = res.data ? res.data.id : null;
+        await loadCompanies();
+    });
+
+    el.formUpload.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var f = e.target;
+        var file = f.file.files[0];
+        if (!file) return;
+        var btn = f.querySelector('button[type=submit]');
+        btn.disabled = true; btn.textContent = 'بيرفع...';
+        try {
+            var path = 'companies/' + state.companyId + '/' + Date.now() + '-' + QW.safeName(file.name);
+            await QW.upload('trial-balances', path, file);
+            var ins = await QW.sb().from('trial_balances').insert({
+                company_id: state.companyId,
+                file_name: file.name,
+                file_path: path,
+                period_start: f.period_start.value || null,
+                period_end: f.period_end.value || null
+            });
+            if (ins.error) throw ins.error;
+            f.reset();
+            QW.toast('الملف اترفع');
+            loadTrialBalances();
+            loadOrder();
+        } catch (err) {
+            say(QW.esc(QW.errText(err)), 'danger');
+        }
+        btn.disabled = false; btn.textContent = 'ارفع الميزان';
+    });
+})();
+</script>
+</body>
+</html>

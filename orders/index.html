@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>طلباتي — قوائم مالية</title>
+<meta name="description" content="طلبات القوائم المالية، وبيانات الدفع، وحالة كل طلب.">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/qw.css">
+<link rel="stylesheet" href="/assets/brand.css">
+</head>
+<body>
+<header id="qw-nav"></header>
+
+<main class="wrap">
+    <h1 style="font-size:26px">طلباتي</h1>
+    <p class="muted small">كل طلب برقم مرجعي. اكتب الرقم في ملاحظات التحويل عشان يتأكد بسرعة.</p>
+
+    <div id="alert"></div>
+    <div id="orders"></div>
+</main>
+
+<footer class="wrap mt6">
+    <hr style="border:0;border-top:1px solid var(--line);margin:0 0 16px">
+    <p class="small muted">قوائم مالية · <a href="/tools/statements/">القوائم المالية</a> · <a href="/account/">حسابي</a></p>
+</footer>
+
+<script src="/vendor/supabase.js"></script>
+<script src="/assets/config.js"></script>
+<script src="/assets/qw.js"></script>
+<script>
+(function () {
+    'use strict';
+
+    var settings = null;
+    var me = null;
+    var host = document.getElementById('orders');
+    var alertBox = document.getElementById('alert');
+
+    function say(html, kind) {
+        alertBox.innerHTML = html ? '<div class="banner banner-' + (kind || 'info') + '"><p class="small" style="margin:0">' + html + '</p></div>' : '';
+    }
+
+    QW.boot({ auth: true, active: 'orders' }).then(async function (profile) {
+        if (!profile) return;
+        me = profile;
+        var s = await QW.sb().from('payment_settings').select('*').maybeSingle();
+        settings = (!s.error && s.data) || null;
+        load();
+    });
+
+    document.addEventListener('click', function (e) {
+        var b = e.target && e.target.closest ? e.target.closest('[data-copy]') : null;
+        if (!b) return;
+        e.preventDefault();
+        var v = b.getAttribute('data-copy') || '';
+        var done = function () { QW.toast('اتنسخ'); };
+        var fail = function () { QW.toast('انسخه بإيدك: ' + v); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(done, fail);
+        else fail();
+    });
+
+    function payBox(order) {
+        var methodLabel = QW.esc(QW.METHODS[order.method] || 'الدفع');
+        var ready = QW.paymentMethods(settings).map(function (m) { return m.key; });
+        if (!settings || ready.indexOf(order.method) === -1) {
+            return '<p class="small muted" style="margin:0">بيانات ' + methodLabel + ' لسه مش مكتملة عندنا. كلّمنا وهنبعتلك بيانات التحويل على طول.</p>';
+        }
+        var rows = [];
+        if (order.method === 'vodafone_cash') {
+            if (settings.wallet_number) {
+                rows.push('<dt>رقم المحفظة</dt><dd dir="ltr" style="text-align:right">' + QW.esc(settings.wallet_number) + ' <button type="button" class="btn btn-sm copy-btn" data-copy="' + QW.esc(settings.wallet_number) + '" style="padding:1px 8px;font-size:12px;vertical-align:middle">نسخ</button></dd>');
+                if (settings.wallet_name) rows.push('<dt>الاسم المسجل</dt><dd>' + QW.esc(settings.wallet_name) + '</dd>');
+            }
+        } else {
+            if (settings.bank_account_name) rows.push('<dt>صاحب الحساب</dt><dd>' + QW.esc(settings.bank_account_name) + '</dd>');
+            if (settings.bank_name) rows.push('<dt>البنك</dt><dd>' + QW.esc(settings.bank_name) + '</dd>');
+            if (settings.bank_account_number) rows.push('<dt>رقم الحساب</dt><dd dir="ltr" style="text-align:right">' + QW.esc(settings.bank_account_number) + '</dd>');
+            if (settings.iban) rows.push('<dt>الآيبان</dt><dd dir="ltr" style="text-align:right">' + QW.esc(settings.iban) + '</dd>');
+        }
+        if (!rows.length) return '<p class="small muted">بيانات ' + QW.esc(QW.METHODS[order.method] || 'الدفع') + ' لسه ماوصلتش من الإدارة.</p>';
+
+        return '<div class="pay-box">' +
+            '<div class="small strong" style="margin-bottom:8px">حوّل ' + QW.fmtMoney(order.amount_egp) + ' بـ' + QW.esc(QW.METHODS[order.method] || '') + '</div>' +
+            '<dl class="kv">' + rows.join('') +
+            '<dt>رقم الطلب</dt><dd class="ref">' + QW.esc(order.reference_code) + '</dd></dl>' +
+            (settings.instructions_ar ? '<p class="small muted" style="margin:12px 0 0">' + QW.esc(settings.instructions_ar) + '</p>' : '') +
+            '</div>';
+    }
+
+    function proofForm(order, secondary) {
+        return '<form class="mt4 proof-form" data-id="' + order.id + '">' +
+            '<label class="field"><span>بعد ما تحوّل، ارفع صورة التحويل</span>' +
+            '<span class="filepick"><input class="filepick-input" type="file" name="file" accept="image/*,.pdf" required><span class="btn btn-sm">اختار صورة</span><span class="fp-name">مفيش ملف مختار</span></span>' +
+            '<span class="hint">صورة من المحفظة أو إشعار البنك. الملف بيتحفظ على حسابك.</span></label>' +
+            '<button class="btn ' + (secondary ? '' : 'btn-primary ') + 'btn-sm" type="submit">تم التحويل، ارفع الإثبات</button></form>';
+    }
+
+
+    // رسالة واتساب جاهزة لصاحب المنتج: من قيم الطلب نفسها، مش من كتابة العميل
+    function waMessage(order) {
+        var amount = order.amount_egp == null ? null : Number(order.amount_egp).toLocaleString('en-US');
+        var company = (order.companies && order.companies.name) || '';
+        var method = QW.METHODS[order.method] || 'الدفع';
+        var date = new Date().toLocaleDateString('ar-EG-u-nu-latn', { day: 'numeric', month: 'long', year: 'numeric' });
+        var name = (me && me.full_name) ? String(me.full_name).trim() : '';
+        var head = name ? ('أنا ' + name + '. ') : '';
+        return 'السلام عليكم، ' + head + 'حوّلت ' + (amount ? amount + ' جنيه ' : '') +
+            'لطلب القوائم ' + order.reference_code + (company ? ' (' + company + ')' : '') +
+            ' — ' + method + '، بتاريخ ' + date + '. صورة التحويل مرفوعة على الموقع.';
+    }
+
+    function waButton(order) {
+        var cfg = window.QW_CONFIG || {};
+        var phone = String(cfg.ownerWhatsApp || '').replace(/[^\d]/g, '');
+        if (!phone) return '';
+        var url = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(waMessage(order));
+        return '<a class="btn btn-primary btn-sm wa-send" style="width:100%;text-align:center" target="_blank" rel="noopener" href="' + QW.esc(url) + '">ابعت التحويل على واتساب</a>' +
+            '<p class="small muted" style="margin:6px 0 0">هيفتح واتساب برسالة جاهزة فيها رقم الطلب والمبلغ. ابعتّها من عندك وهو هيأكد الدفع على طول.</p>';
+    }
+
+    function orderCard(order) {
+        var isOpen = order.status === 'requested' || order.status === 'proof_uploaded';
+        var html = '<div class="card mt4">' +
+            '<div class="card-h"><div><div class="ref">' + QW.esc(order.reference_code) + '</div>' +
+            '<div class="small muted">' + QW.esc((order.companies && order.companies.name) || 'شركة') + ' · ' + QW.fmtDate(order.created_at) + '</div></div>' +
+            '<div>' + QW.chip(order.status) + '</div></div>';
+
+        if (order.status === 'cancelled') {
+            html += '<p class="small" style="margin:0">الطلب اتلغى' + (order.cancel_reason ? ': ' + QW.esc(order.cancel_reason) : '.') + '</p></div>';
+            return html;
+        }
+
+        if (isOpen) {
+            html += '<div class="banner banner-info" style="margin:0 0 12px"><p class="small" style="margin:0">بعد ما تحوّل وترفع صورة التحويل، بنراجع ونأكد الدفع. بعد التأكيد الحزمة بتتجهز، والصفحة دي بتتحدث لوحدها من غير ريفريش أول ما تبقى جاهزة.</p></div>';
+            html += payBox(order);
+            if (order.proof_path) {
+                html += '<p class="small muted mt4">إثبات الدفع اترفع، ومستني تأكيد الإدارة. <a href="#" class="proof-link" data-path="' + QW.esc(order.proof_path) + '">شوف الصورة</a></p>';
+                html += '<div class="mt3">' + waButton(order) + '</div>';
+                html += '<p class="small muted">مش لازم تبعته. لو بعتّ، التأكيد بيبقى أسرع، ولو ما بعتّش إحنا شايفين الإثبات هنا وهنأكد الدفع.</p>';
+                html += '<p class="small muted">لو حوّلت مبلغ تاني، ارفع الإثبات الجديد من نفس الفورم.</p>';
+            }
+            html += proofForm(order, !!order.proof_path);
+        }
+
+        if (order.status === 'paid') {
+            if (order.pack_state === 'needs_review' || order.pack_state === 'blocked') {
+                html += '<div id="review-' + order.id + '"><p class="small muted">بنحمّل ملاحظات الميزان...</p></div>';
+            } else {
+                html += '<div class="banner banner-info" style="margin:0 0 12px"><p class="small" style="margin:0">الدفع اتأكد. الحزمة بتتجهز دلوقتي، والصفحة دي بتتحدث لوحدها من غير ريفريش أول ما تبقى جاهزة — سيبها مفتوحة.</p></div>' +
+                    '<div class="mt3" id="packs-' + order.id + '"><p class="small muted">بيدور على الملفات...</p></div>';
+            }
+        }
+
+        if (order.status === 'delivered') {
+            html += '<div class="mt3" id="packs-' + order.id + '"><p class="small muted">بيدور على الملفات...</p></div>';
+        }
+
+        return html + '</div>';
+    }
+
+    async function load() {
+        var res = await QW.sb().from('orders').select('*, companies(name)').order('created_at', { ascending: false });
+        if (res.error) { say(QW.esc(QW.errText(res.error)), 'danger'); return; }
+        var orders = res.data || [];
+
+        if (!orders.length) {
+            host.innerHTML = '<div class="empty mt4">مفيش طلبات لسه.<br><span class="small"><a href="/tools/statements/">ارفع ميزان واطلب القوائم</a> من صفحة الأداة.</span></div>';
+            return;
+        }
+
+        host.innerHTML = orders.map(orderCard).join('');
+
+        host.querySelectorAll('.proof-form').forEach(function (f) {
+            f.addEventListener('submit', async function (e) {
+                e.preventDefault();
+                var id = f.getAttribute('data-id');
+                var file = f.file.files[0];
+                if (!file) return;
+                var btn = f.querySelector('button[type=submit]');
+                btn.disabled = true; btn.textContent = 'بيرفع...';
+                try {
+                    var path = 'orders/' + id + '/' + Date.now() + '-' + QW.safeName(file.name);
+                    await QW.upload('payment-proofs', path, file);
+                    var rpc = await QW.sb().rpc('submit_payment_proof', { p_order_id: id, p_path: path });
+                    if (rpc.error) throw rpc.error;
+                    QW.toast('وصل الإثبات، ومستني التأكيد');
+                    load();
+                } catch (err) {
+                    say(QW.esc(QW.errText(err)), 'danger');
+                    btn.disabled = false; btn.textContent = 'تم التحويل، ارفع الإثبات';
+                }
+            });
+        });
+
+        host.querySelectorAll('.proof-link').forEach(function (a) {
+            a.addEventListener('click', async function (e) {
+                e.preventDefault();
+                var url = await QW.signedUrl('payment-proofs', a.getAttribute('data-path'), 600);
+                if (url) window.open(url, '_blank', 'noopener');
+                else QW.toast('مش قادر أفتح الصورة', 'err');
+            });
+        });
+
+        orders.forEach(function (o) {
+            if (o.status === 'paid' && (o.pack_state === 'needs_review' || o.pack_state === 'blocked')) loadReview(o);
+        });
+        orders.filter(function (o) { return o.status === 'delivered' || (o.status === 'paid' && !o.pack_state); }).forEach(loadPacks);
+
+        // الحزمة ممكن تخلص بعد ما الصفحة اتفتحت: نتابع لوحدنا من غير ما العميل يعمل ريفريش
+        var waiting = orders.some(function (o) {
+            return o.status === 'requested' || o.status === 'proof_uploaded' ||
+                (o.status === 'paid' && o.pack_state !== 'needs_review' && o.pack_state !== 'blocked');
+        });
+        if (waiting && !window.__qwPoll) {
+            window.__qwPoll = setInterval(function () { load(); }, 45000);
+        }
+        if (!waiting && window.__qwPoll) { clearInterval(window.__qwPoll); window.__qwPoll = null; }
+    }
+
+
+    // ---------- الحزمة اللي فيها ملاحظات: العميل هو اللي بيقرر ----------
+    function itemLine(it) {
+        var name = QW.esc(it.name || '');
+        var val = it.value ? ' <span dir="ltr" class="small muted">' + QW.esc(it.value) + '</span>' : '';
+        var to = (it.kind === 'unsure' && it.to) ? ' <span class="small muted">← «' + QW.esc(it.to) + '»</span>' : '';
+        return '<li style="margin-bottom:6px"><span class="strong">' + name + '</span>' + val + to + '</li>';
+    }
+
+    function itemsBlock(items, blocked) {
+        var blockers = items.filter(function (x) { return x.kind === 'blocker'; });
+        var fixItems = blockers.filter(function (x) { return x.fix; });
+        var decItems = blockers.filter(function (x) { return !x.fix; });
+        var unmapped = items.filter(function (x) { return x.kind === 'unmapped'; });
+        var unsure = items.filter(function (x) { return x.kind === 'unsure'; });
+        var warn = items.filter(function (x) { return x.kind === 'warning'; });
+        var html = '';
+        function blockerLine(x) {
+            var v = x.value ? ' <span dir="ltr" class="small muted">' + QW.esc(String(x.value)) + '</span>' : '';
+            var d = x.detail ? '<div class="small muted" style="margin:2px 0 8px">' + QW.esc(x.detail) + '</div>' : '';
+            return '<li style="margin-bottom:4px"><span class="strong">' + QW.esc(x.name) + '</span>' + v + d + '</li>';
+        }
+        if (fixItems.length) {
+            html += '<p class="small" style="margin:12px 0 6px"><b>حاجات لازم تتصلح في الملف نفسه</b> (مش قرار تقدر تاخده هنا):</p>' +
+                '<ul class="small" style="margin:0;padding-inline-start:18px">' + fixItems.map(blockerLine).join('') + '</ul>';
+        }
+        if (decItems.length) {
+            html += '<p class="small" style="margin:14px 0 6px"><b>وقرارات محتاجة منك</b>:</p>' +
+                '<ul class="small" style="margin:0;padding-inline-start:18px">' + decItems.map(blockerLine).join('') + '</ul>';
+        }
+        if (unmapped.length) {
+            html += '<p class="small" style="margin:12px 0 6px">' + (blocked
+                ? 'الحسابات دي لسه من غير بند، ومحتاجة تتظبط:'
+                : 'حسابات الأداة مش عارفة تحطها في بند، فممكن تطلع بره القوائم أو في بند مش اللي إنت متوقعه:') + '</p>' +
+                '<ul class="small" style="margin:0;padding-inline-start:18px">' + unmapped.map(itemLine).join('') + '</ul>';
+        }
+        if (unsure.length) {
+            html += '<p class="small" style="margin:12px 0 6px">حسابات الأداة حطّتها في بند بشكل مؤقت، والاقتراح ضعيف وممكن يكون غلط:</p>' +
+                '<ul class="small" style="margin:0;padding-inline-start:18px">' + unsure.map(itemLine).join('') + '</ul>';
+        }
+        if (warn.length) {
+            html += '<p class="small" style="margin:12px 0 6px">ونبّهنا على النقط دي في الميزان:</p>' +
+                '<ul class="small" style="margin:0;padding-inline-start:18px">' + warn.map(itemLine).join('') + '</ul>';
+        }
+        return html;
+    }
+
+    function countAr(n, one, two, few) {
+        if (n === 1) return one;
+        if (n === 2) return two;
+        if (n >= 3 && n <= 10) return n + ' ' + few;
+        return n + ' ' + one;
+    }
+
+    // ربط الحسابات اللي العميل عمله في الأداة على نفس المتصفح (نفس الدومين)
+    function toolMappings(companyId) {
+        var rules = {};
+        function take(obj) {
+            if (!obj || typeof obj !== 'object') return;
+            Object.keys(obj).forEach(function (k) { if (k && obj[k] && !rules[k]) rules[k] = obj[k]; });
+        }
+        function read(key, def) {
+            try { var v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch (e) { return def; }
+        }
+        // قاموس المحرك: للشركة الأول، وبعده العام
+        if (companyId) take(read('fs.learned.v1:' + companyId, null));
+        take(read('fs.learned.v1', null));
+        // قرارات لسه ما وصلتش للسيرفر
+        var pending = read('fs.mappings.pending.v1', []);
+        (Array.isArray(pending) ? pending : []).forEach(function (r) {
+            if (!r) return;
+            var k = r.account_key || r.account_name;
+            var c = r.chart_code;
+            if (k && c && !rules[k]) rules[k] = c;
+        });
+        // نسخة المحرك القديمة: قواعد آخر عميل
+        var clients = read('fs.clients.v1', []);
+        if (Array.isArray(clients) && clients.length) {
+            var last = clients.slice().sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); })[0];
+            if (last && last.rules) take(last.rules);
+        }
+        return rules;
+    }
+
+    function reviewCard(order, data, toolHref) {
+        var review = (data && data.review) || {};
+        var items = review.items || [];
+        var blocked = !!(data && data.blocked);
+        var n = items.length;
+        var c = review.counts || {};
+        var html = '<div class="card mt3" style="border:1px solid var(--line)">' +
+            '<div class="card-h"><div class="strong">' + (blocked ? 'مش قادرين نبني الحزمة من الملف ده' : 'الحزمة جاهزة، وفيها ' + countAr(n, 'حساب واحد', 'حسابين', 'حسابات') + ' محتاجة قرارك') + '</div></div>';
+
+        if (blocked) {
+            html += '<p class="small" style="margin:0 0 12px">راجعنا ' + (c.total || 0) + ' حساب في الميزان، والحزمة مش هتطلع صح قبل ما اللي تحت يتظبط. ' +
+                (c.fix ? countAr(c.fix, 'فيه سبب واحد لازم يتصلح في الملف', 'فيه سببان لازم يتصلحوا في الملف', 'فيه أسباب لازم تتصلح في الملف') + '. ' : '') +
+                (c.need ? 'وفيه ' + countAr(c.need, 'قرار واحد', 'قرارين', 'قرارات') + ' محتاجة منك، وتقدر تاخدها من الأداة على نفس الملف من غير ما ترفعه تاني.' : '') + '</p>';
+        } else {
+            html += '<p class="small" style="margin:0 0 4px">راجعنا ' + (c.total || 0) + ' حساب في الميزان: ' + (c.auto || 0) + ' اتظبطوا لوحدهم، و' + countAr(n, 'حساب واحد محتاج', 'حسابين محتاجين', 'حسابات محتاجة') + ' قرارك. الحزمة اتبنت، وقبل ما تنزل: تظبط الملف وترفعه تاني، ولا تكمّل زي ما هي؟</p>';
+        }
+
+        if (n) html += itemsBlock(items, blocked);
+
+        if (!blocked) {
+            var hasUnmapped = items.some(function (x) { return x.kind === 'unmapped'; });
+            html += '<p class="small muted" style="margin:0 0 12px">' + (hasUnmapped
+                ? 'لو كمّلت، الحزمة بتنزل والأرقام دي ممكن تطلع بره القوائم أو في بند غلط. مش هنرجع نعدّلها بعد كده.'
+                : 'لو كمّلت، الحزمة بتنزل بالحسابات دي زي ما الأداة حطتها. مش هنرجع نعدّلها بعد كده.') + '</p>' +
+                '<div class="btn-row">' +
+                '<button class="btn btn-primary btn-sm" data-act="accept" data-id="' + order.id + '">كمّل بالشكل ده</button>' +
+                '<button class="btn btn-sm" data-act="retry" data-id="' + order.id + '">هعدّل الملف وأرفعه تاني</button>' +
+                '</div>' +
+                '<p class="small muted mt3" style="margin:6px 0 0">لو كمّلت، الحزمة بتنزل على طول. لو عدّلت الملف، بنراجع من جديد ومش بتتحسب عليك تاني.</p>';
+        } else {
+            html += '<div class="btn-row">' +
+                '<button class="btn btn-primary btn-sm" data-act="retry" data-id="' + order.id + '">ارفع الملف المعدّل</button>' +
+                '<a class="btn btn-sm" href="' + (toolHref || '/tools/statements/app.html') + '">افتح الملف في الأداة وقرر</a>' +
+                '</div>';
+            var toolRules = toolMappings(order.company_id);
+            var toolN = Object.keys(toolRules).length;
+            if (toolN) {
+                html += '<button class="btn btn-sm" style="margin-top:8px" data-act="usetool" data-id="' + order.id + '">ربطت الحسابات في الأداة — كمّل</button>' +
+                    '<p class="small muted" style="margin:6px 0 0">لاقينا ' + toolN + ' ربط محفوظ في الأداة على المتصفح ده. الزرار ده بياخدهم ويبني الحزمة من جديد.</p>';
+            } else {
+                html += '<p class="small muted" style="margin:8px 0 0">افتح الأداة من الزرار اللي فوق، خد قراراتك هناك، وارجع للصفحة دي. لو القرارات اتحفظت، هتلاقي زرار ياخدها ويبني الحزمة من غير ما ترفع الملف تاني.</p>';
+            var toolDec = toolDecisions(order.company_id);
+            if (Object.keys(toolDec).length) {
+                html += '<button class="btn btn-sm" style="margin-top:8px" data-act="usedecisions" data-id="' + order.id + '">قراراتي من الأداة — كمّل الحزمة</button>' +
+                    '<p class="small muted" style="margin:6px 0 0">لقينا ' + Object.keys(toolDec).length + ' قرار محفوظ من الأداة على المتصفح ده (' + Object.keys(toolDec).map(function (k) { return QW.esc(decisionLabel(k, toolDec[k])); }).join(' · ') + ').</p>';
+            }
+            }
+            html += '<p class="small muted" style="margin:6px 0 0">مفيش دفع تاني ولا خصم جديد. نفس الطلب بيكمّل.</p>';
+        }
+
+        html += '<div class="mt3" id="retry-box-' + order.id + '"></div></div>';
+        return html;
+    }
+
+    async function loadReview(order) {
+        var box = document.getElementById('review-' + order.id);
+        if (!box) return;
+        var res = await QW.sb().rpc('pack_review', { p_order_id: order.id });
+        if (res.error) {
+            box.innerHTML = '<p class="small muted">' + QW.esc(QW.errText(res.error)) + '</p>';
+            return;
+        }
+        if (!res.data) {
+            box.innerHTML = '<p class="small muted">الحزمة لسه بتتجهز، وهنعرض الملاحظات هنا أول ما تخلص.</p>';
+            return;
+        }
+        // لينك الأداة على نفس ملف الطلب (رابط موقّع مؤقت) عشان العميل يقرر من غير ما يرفع تاني
+        var toolHref = '/tools/statements/app.html';
+        try {
+            var tb = await QW.sb().from('trial_balances').select('file_name,file_path').eq('company_id', order.company_id).order('uploaded_at', { ascending: false }).limit(1);
+            if (!tb.error && tb.data && tb.data[0] && tb.data[0].file_path) {
+                var signed = await QW.signedUrl('trial-balances', tb.data[0].file_path, 3600);
+                if (signed) {
+                    toolHref += '?company=' + encodeURIComponent(order.company_id) +
+                        '&order=' + encodeURIComponent(order.id) +
+                        '&name=' + encodeURIComponent(tb.data[0].file_name || 'trial-balance.xlsx') +
+                        '&file=' + encodeURIComponent(signed);
+                }
+            }
+        } catch (e) {}
+        box.innerHTML = reviewCard(order, res.data, toolHref);
+
+        var acc = box.querySelector('[data-act=accept]');
+        if (acc) acc.addEventListener('click', async function () {
+            if (!window.confirm('الحزمة هتنزل بالملاحظات اللي فوق زي ما هي. تحب تكمّل؟')) return;
+            acc.disabled = true; acc.textContent = 'بينزّل...';
+            var r = await QW.sb().rpc('accept_pack', { p_order_id: order.id });
+            if (r.error) { say(QW.esc(QW.errText(r.error)), 'danger'); acc.disabled = false; acc.textContent = 'كمّل بالشكل ده'; return; }
+            QW.toast('الحزمة نزلت على الصفحة');
+            load();
+        });
+
+        var ud = box.querySelector('[data-act=usedecisions]');
+        if (ud) ud.addEventListener('click', async function () {
+            var dec = toolDecisions(order.company_id);
+            if (!Object.keys(dec).length) { say('مفيش قرارات محفوظة من الأداة على المتصفح ده.', 'danger'); return; }
+            ud.disabled = true; ud.textContent = 'بياخد قراراتك...';
+            var payload = {};
+            Object.keys(dec).forEach(function (k) { payload['__gate__' + k] = String(dec[k]); });
+            var r = await QW.sb().rpc('apply_tool_mappings', { p_order_id: order.id, p_mappings: payload });
+            if (r.error) { say(QW.esc(QW.errText(r.error)), 'danger'); ud.disabled = false; ud.textContent = 'قراراتي من الأداة — كمّل الحزمة'; return; }
+            QW.toast('اتحفظت قراراتك، وبنبني الحزمة من جديد');
+            load();
+        });
+
+        var retry = box.querySelector('[data-act=retry]');
+        if (retry) retry.addEventListener('click', function () { retryForm(order); });
+
+        var ut = box.querySelector('[data-act=usetool]');
+        if (ut) ut.addEventListener('click', async function () {
+            var rules = toolMappings(order.company_id);
+            if (!Object.keys(rules).length) { say('مفيش ربط محفوظ في الأداة على المتصفح ده.', 'danger'); return; }
+            ut.disabled = true; ut.textContent = 'بيستخدم الربط...';
+            var r = await QW.sb().rpc('apply_tool_mappings', { p_order_id: order.id, p_mappings: rules });
+            if (r.error) { say(QW.esc(QW.errText(r.error)), 'danger'); ut.disabled = false; ut.textContent = 'ربطت الحسابات في الأداة — كمّل'; return; }
+            QW.toast('اتحفظ الربط، وبنبني الحزمة من جديد');
+            load();
+        });
+    }
+
+    var DEC_LABEL = {
+        imbalance: { accept: 'قبول فرق الميزان', stop: 'وقف لحد ما الميزان يتصلح' },
+        no_equity: { plug: 'تسوية حقوق الملكية', continue: 'الاستمرار من غير حقوق ملكية' },
+        cf_prior: { single: 'سنة واحدة (مفيش أرصدة أول المدة)', upload: 'هرفع أرصدة أول المدة' },
+        nature: { flip: 'عكس الحسابات اللي رصيدها عكس طبيعتها', keep: 'سيبها زي ما هي' }
+    };
+    function decisionLabel(k, v) {
+        var m = DEC_LABEL[k];
+        return (m && m[v]) ? m[v] : (k + '=' + v);
+    }
+    // القرارات اللي العميل خدها في الأداة على المتصفح ده (نفس الدومين)
+    function toolDecisions(companyId) {
+        var out = {};
+        try {
+            for (var i = 0; i < localStorage.length; i++) {
+                var key = localStorage.key(i);
+                if (!key || key.indexOf('fs.decisions.v1:' + companyId + ':') !== 0) continue;
+                var v = JSON.parse(localStorage.getItem(key) || '{}');
+                Object.keys(v || {}).forEach(function (k) { if (v[k]) out[k] = v[k]; });
+            }
+        } catch (e) {}
+        return out;
+    }
+
+    function retryForm(order) {
+        var box = document.getElementById('retry-box-' + order.id);
+        if (!box) return;
+        if (box.innerHTML) { box.innerHTML = ''; return; }
+        box.innerHTML = '<form class="mt3 retry-form" data-id="' + order.id + '">' +
+            '<label class="field"><span>ارفع الميزان المعدّل</span>' +
+            '<span class="filepick"><input class="filepick-input" type="file" name="file" accept=".xlsx,.xls,.csv" required><span class="btn btn-sm">اختار ملف</span><span class="fp-name">مفيش ملف مختار</span></span>' +
+            '<span class="hint">نفس الشيت بعد ما تظبط أسماء الحسابات اللي فوق.</span></label>' +
+            '<button class="btn btn-primary btn-sm" type="submit">ارفع وابدأ من جديد</button></form>';
+
+        var f = box.querySelector('form');
+        f.addEventListener('submit', async function (e) {
+            e.preventDefault();
+            var file = f.file.files[0];
+            if (!file) return;
+            var btn = f.querySelector('button[type=submit]');
+            btn.disabled = true; btn.textContent = 'بيرفع...';
+            try {
+                var path = 'companies/' + order.company_id + '/' + Date.now() + '-' + QW.safeName(file.name);
+                await QW.upload('trial-balances', path, file);
+                var rpc = await QW.sb().rpc('retry_pack', { p_order_id: order.id, p_path: path, p_file_name: file.name });
+                if (rpc.error) throw rpc.error;
+                QW.toast('وصل الملف، وهنراجع من جديد');
+                load();
+            } catch (err) {
+                say(QW.esc(QW.errText(err)), 'danger');
+                btn.disabled = false; btn.textContent = 'ارفع وابدأ من جديد';
+            }
+        });
+    }
+
+    async function loadPacks(order) {
+        var hostPacks = document.getElementById('packs-' + order.id);
+        if (!hostPacks) return;
+        var res = await QW.sb().from('packs').select('*').eq('company_id', order.company_id).eq('status', 'final').order('generated_at', { ascending: false });
+        if (res.error) { hostPacks.innerHTML = '<p class="small muted">' + QW.esc(QW.errText(res.error)) + '</p>'; return; }
+        var rows = res.data || [];
+        if (!rows.length) {
+            var dr = await QW.sb().from('packs').select('id').eq('company_id', order.company_id).eq('status', 'draft').limit(1);
+            var inReview = !dr.error && (dr.data || []).length > 0;
+            hostPacks.innerHTML = '<p class="small muted">' + (inReview
+                ? 'الحزمة بتتراجع عندنا قبل ما تنزل، وهتنزل هنا أول ما تخلص.'
+                : 'الحزمة لسه بتتجهز، وهتنزل هنا لوحدها أول ما تخلص من غير ما تعمل ريفريش.') + '</p>';
+            return;
+        }
+        var html = '';
+        for (var i = 0; i < rows.length; i++) {
+            var url = rows[i].storage_path ? await QW.signedUrl('packs', rows[i].storage_path, 600) : null;
+            html += '<div class="btn-row mt3">' +
+                (url ? '<a class="btn btn-sm" href="' + url + '" target="_blank" rel="noopener">تحميل حزمة القوائم — نسخة ' + rows[i].version + '</a>' : '<span class="small muted">الملف بيتجهز</span>') +
+                '</div>';
+        }
+        hostPacks.innerHTML = html;
+    }
+})();
+</script>
+</body>
+</html>

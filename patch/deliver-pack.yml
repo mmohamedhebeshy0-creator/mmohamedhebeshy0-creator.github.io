@@ -1,0 +1,79 @@
+name: deliver-pack
+
+# Builds the pack for a paid order and delivers it. There is no schedule: the
+# workflow runs only when something fires it, so it never spends Actions minutes
+# while no order is waiting.
+#
+# Triggers:
+#   repository_dispatch (order-paid)  the site fires this when an order is paid
+#                                     (needs a token that can call the GitHub API)
+#   workflow_dispatch                 Actions -> deliver-pack -> Run workflow,
+#                                     with an order id, or empty to sweep every
+#                                     paid order still waiting for a pack
+#
+# Two files make up this repo:
+#   .github/workflows/deliver-pack.yml   (this file)
+#   packgen/deliver.mjs                  (builds the pack and delivers it)
+
+on:
+  repository_dispatch:
+    types: [order-paid]
+  workflow_dispatch:
+    inputs:
+      order_id:
+        description: "Order id to deliver (leave empty to sweep every waiting order)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deliver-${{ github.event.client_payload.order_id || inputs.order_id || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install the headless browser driver
+        run: npm install --no-save --ignore-scripts --no-audit --no-fund puppeteer-core@23.11.1
+
+      - name: Check Chrome
+        run: |
+          which google-chrome || which google-chrome-stable || which chromium
+          google-chrome --version 2>/dev/null || google-chrome-stable --version 2>/dev/null || true
+
+      - name: Fetch the approved engine from the live site
+        run: |
+          mkdir -p engine
+          curl -fsSL "https://qawaimmali.surge.sh/tools/statements/app.html" -o engine/app.html
+          test -s engine/app.html
+          wc -c engine/app.html
+
+      - name: Build and deliver the pack
+        env:
+          SUPABASE_URL: https://ckkvjxfuguqrkmxdpjcc.supabase.co
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          ENGINE_PATH: ${{ github.workspace }}/engine/app.html
+          CHROME_PATH: /usr/bin/google-chrome
+          ORDER_ID: ${{ github.event.client_payload.order_id || inputs.order_id }}
+          # the job holds the service_role key: keep the log to outcome, counts and an error code
+          PACKGEN_VERBOSE: "0"
+        run: |
+          if [ -n "$ORDER_ID" ]; then
+            echo "order: $ORDER_ID"
+            node packgen/deliver.mjs --order "$ORDER_ID"
+          else
+            echo "sweep: every paid order waiting for a pack"
+            node packgen/deliver.mjs --sweep
+          fi
