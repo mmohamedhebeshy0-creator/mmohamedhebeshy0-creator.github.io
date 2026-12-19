@@ -1,0 +1,30 @@
+/* صفحات المدونة */
+.art {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    padding: 30px 34px;
+}
+
+.art h1 { font-size: 26px; margin-bottom: 18px; line-height: 1.45; }
+.art h2 { font-size: 19px; margin: 30px 0 10px; }
+.art p { font-size: 16px; line-height: 2; color: #23302e; margin: 0 0 14px; }
+.art ul, .art ol { padding-inline-start: 22px; margin: 0 0 18px; }
+.art li { margin-bottom: 8px; font-size: 16px; line-height: 1.95; }
+.art strong, .art b { font-weight: 700; }
+
+.cta-card { margin-top: var(--s4); }
+.cta-card p { margin: 0 0 var(--s3); font-size: 15px; color: var(--ink-2); }
+
+.arts { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--s3); }
+.arts li { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: var(--s3) var(--s5); }
+.arts a { font-weight: 700; font-size: 16px; color: var(--ink); }
+.arts a:hover { color: var(--accent); text-decoration: none; }
+
+@media (max-width: 640px) {
+    .art { padding: 20px 18px; }
+    .art h1 { font-size: 22px; }
+    .art p, .art li { font-size: 15px; }
+}
+
+.more a + a::before { content: ' · '; color: var(--ink-3); }
